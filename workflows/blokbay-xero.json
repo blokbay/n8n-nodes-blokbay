@@ -1,0 +1,504 @@
+{
+  "name": "Blokbay + Xero: stablecoin payment link and payments",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Xero + Blokbay\n1. **Settings** (both): your Xero tenant ID (organisation), the code of the bank account that receives the payments (an account with payments enabled) and the language of the Blokbay page.\n2. Pick your organisation in the Xero nodes. Credentials: Xero OAuth2 on the Xero nodes and on **Register payment**; Blokbay API on the Blokbay nodes.\n3. Every 10 minutes the approved sales invoices with an amount due get a Blokbay invoice (same lines and total) and the link in Url and Reference.\n4. invoice.paid (signed, read again from the API) -> Xero payment on the invoice, once.\n5. Copy the production URL of **Blokbay Trigger** into the Blokbay settings (Webhook URL).",
+        "height": 300,
+        "width": 620,
+        "color": 7
+      },
+      "id": "9249237e-c553-5c2b-b15d-811aff34d979",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "95dc82ea-cc9c-5f53-a8cc-3b12bfe11a21",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "002dbebc-3d6f-5b92-af21-f5238b905fe4",
+              "name": "xero_tenant_id",
+              "value": "YOUR_XERO_TENANT_ID",
+              "type": "string"
+            },
+            {
+              "id": "cb0a9b06-52f0-522d-b4ab-9af13a43d908",
+              "name": "xero_account_code",
+              "value": "090",
+              "type": "string"
+            },
+            {
+              "id": "17c88372-0ffd-55c3-8c8f-863243c08e40",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "b081d699-6cec-5329-90e5-73324c3ec047",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "fadcb46a-f2fe-5fff-a883-58c31b206f37",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "aa057c20-447a-53f8-9b22-afa2e4642edf",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "getAll",
+        "organizationId": "={{ $json.xero_tenant_id }}",
+        "returnAll": true,
+        "options": {
+          "statuses": [
+            "AUTHORISED"
+          ],
+          "where": "Type==\"ACCREC\" AND AmountDue>0"
+        }
+      },
+      "id": "9508a6f3-9099-541d-a884-885fc55d8a5d",
+      "name": "Approved invoices",
+      "type": "n8n-nodes-base.xero",
+      "typeVersion": 1,
+      "position": [
+        440,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sales invoices with an amount due and no Blokbay link yet.\nreturn $input.all().filter((item) => {\n  const inv = item.json;\n  return inv.Type === 'ACCREC' && Number(inv.AmountDue || 0) > 0 && !String(inv.Reference || '').includes('/i/') && !String(inv.Url || '').includes('/i/');\n}).map((item) => ({ json: { invoice: item.json, contact_id: item.json.Contact?.ContactID } }));\n"
+      },
+      "id": "26e33b64-c2f4-544a-9d2d-96c09d6b811d",
+      "name": "Without Blokbay link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "get",
+        "organizationId": "={{ $('Settings').first().json.xero_tenant_id }}",
+        "contactId": "={{ $json.contact_id }}"
+      },
+      "id": "4bed9873-280e-5b63-b06a-9828c0e8cf1f",
+      "name": "Get contact",
+      "type": "n8n-nodes-base.xero",
+      "typeVersion": 1,
+      "position": [
+        880,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const BLOKBAY_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SGD', 'HKD', 'AED'];\n// Each line keeps its net amount (discounts included) with tax_rate 0, plus one \"Taxes\" line:\n// the Blokbay total is then the same as the invoice total, to the cent. If the lines do not add up\n// (invoice level discount, surcharges, tax included in prices) one line with the net total is sent.\nfunction blokbayLines(items, taxMinor, totalMinor, number, currency) {\n  const dec = currency === 'JPY' ? 0 : 2;\n  const f = 10 ** dec;\n  const str = (n) => (n / f).toFixed(dec);\n  let lines = items.filter((i) => i.net > 0).map((i) => {\n    const q = Math.round(Number(i.quantity || 1) * 1000) / 1000;\n    const exact = q > 0 && q === Number(i.quantity) && i.unit >= 0 && Math.round(i.unit * q) === i.net;\n    const description = String(i.description || 'Item').replace(/\\s+/g, ' ').trim().slice(0, 300) || 'Item';\n    return exact\n      ? { description, quantity: q, unit_price: str(i.unit), tax_rate: 0 }\n      : { description: (q !== 1 ? q + ' x ' : '') + description, quantity: 1, unit_price: str(i.net), tax_rate: 0 };\n  });\n  const sum = lines.reduce((a, l) => a + Math.round(Math.round(Number(l.unit_price) * f) * l.quantity), 0);\n  if (!lines.length || lines.length > 49 || sum + taxMinor !== totalMinor) {\n    lines = [{ description: 'Invoice ' + number, quantity: 1, unit_price: str(totalMinor - taxMinor), tax_rate: 0 }];\n  }\n  if (taxMinor > 0) lines.push({ description: 'Taxes', quantity: 1, unit_price: str(taxMinor), tax_rate: 0 });\n  return lines;\n}\nconst toMinor = (v, currency) => Math.round(Number(v || 0) * (currency === 'JPY' ? 1 : 100));\nconst ymd = (v) => {\n  const s = String(v || '');\n  const ms = /\\/Date\\((\\d+)/.exec(s);\n  if (ms) return new Date(Number(ms[1])).toISOString().slice(0, 10);\n  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? s.slice(0, 10) : '';\n};\n\n// Xero invoice + contact -> fields of the Blokbay invoice.\nconst out = [];\nconst cfg = $('Settings').first().json;\nfor (const [i, item] of $input.all().entries()) {\n  const inv = $('Without Blokbay link').itemMatching(i).json.invoice;\n  const contact = item.json;\n  const currency = String(inv.CurrencyCode || cfg.currency || 'USD').toUpperCase();\n  const email = contact.EmailAddress || '';\n  const total = toMinor(inv.Total, currency);\n  if (!BLOKBAY_CURRENCIES.includes(currency) || !email || total <= 0) continue;\n  const exclusive = inv.LineAmountTypes !== 'Inclusive';\n  const items = exclusive ? (inv.LineItems || []).map((l) => ({\n    description: l.Description || l.ItemCode, quantity: Number(l.Quantity || 1), unit: toMinor(l.UnitAmount, currency), net: toMinor(l.LineAmount, currency),\n  })) : [];\n  const addr = (contact.Addresses || []).find((a) => a.AddressType === 'POBOX') || (contact.Addresses || [])[0] || {};\n  out.push({ json: {\n    source_id: inv.InvoiceID,\n    external_ref: 'xero:' + inv.InvoiceID,\n    number: inv.InvoiceNumber || '',\n    currency,\n    lang: cfg.lang || 'en',\n    customer_name: contact.Name || inv.Contact?.Name || email,\n    customer_email: email,\n    customer_address: [addr.AddressLine1, addr.City, addr.PostalCode, addr.Country].filter(Boolean).join(', '),\n    customer_tax_id: contact.TaxNumber || '',\n    issue_date: ymd(inv.DateString || inv.Date),\n    due_date: ymd(inv.DueDateString || inv.DueDate),\n    reference: inv.Reference || '',\n    lines: blokbayLines(items, toMinor(inv.TotalTax, currency), total, inv.InvoiceNumber || inv.InvoiceID, currency),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "4b2c4e8b-fedd-5b86-90c9-ceee7ebed9ba",
+      "name": "Map to Blokbay",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "create",
+        "customerName": "={{ $json.customer_name }}",
+        "customerEmail": "={{ $json.customer_email }}",
+        "currency": "={{ $json.currency }}",
+        "linesMode": "json",
+        "linesJson": "={{ JSON.stringify($json.lines) }}",
+        "additionalFields": {
+          "customerAddress": "={{ $json.customer_address }}",
+          "customerTaxId": "={{ $json.customer_tax_id }}",
+          "dueDate": "={{ $json.due_date }}",
+          "externalRef": "={{ $json.external_ref }}",
+          "idempotencyKey": "={{ $json.external_ref }}",
+          "issueDate": "={{ $json.issue_date }}",
+          "lang": "={{ $json.lang }}",
+          "number": "={{ $json.number }}",
+          "send": false
+        }
+      },
+      "id": "11cb7fb0-61d1-5ac0-ba3d-67bb504f4846",
+      "name": "Create Blokbay invoice",
+      "type": "n8n-nodes-blokbay.blokbay",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Url of the invoice = Blokbay link; Reference (printed on the invoice and on the online invoice) gets the link when empty.\nreturn $input.all().map((item, i) => {\n  const src = $('Map to Blokbay').itemMatching(i).json;\n  const label = $('Settings').first().json.link_label || 'Pay in USDC/USDT';\n  return { json: { source_id: src.source_id, url: item.json.url, reference: src.reference ? src.reference : (label + ': ' + item.json.url).slice(0, 255) } };\n});\n"
+      },
+      "id": "95e79f09-ebe9-5ed3-8a8d-781ae6d3fa83",
+      "name": "Prepare link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "update",
+        "organizationId": "={{ $('Settings').first().json.xero_tenant_id }}",
+        "invoiceId": "={{ $json.source_id }}",
+        "updateFields": {
+          "url": "={{ $json.url }}",
+          "reference": "={{ $json.reference }}"
+        }
+      },
+      "id": "a55036f6-fafe-5bc4-b481-47a7d9d983f8",
+      "name": "Add link to the invoice",
+      "type": "n8n-nodes-base.xero",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "events": [
+          "invoice.paid"
+        ],
+        "options": {}
+      },
+      "id": "f58cccd9-24fc-5d3c-9ede-8f570e949159",
+      "name": "Blokbay Trigger",
+      "type": "n8n-nodes-blokbay.blokbayTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "d5d0d465-77e4-5c32-832e-e703db5fe6e2"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1828c4cb-48f1-5c54-be68-efaa56541ff2",
+              "name": "xero_tenant_id",
+              "value": "YOUR_XERO_TENANT_ID",
+              "type": "string"
+            },
+            {
+              "id": "6c8d852b-abf8-5585-ba96-b50c8cf6bf22",
+              "name": "xero_account_code",
+              "value": "090",
+              "type": "string"
+            },
+            {
+              "id": "758c9106-a291-5cf5-8e5d-40d5ad3b7f86",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "926ba117-b872-5b2b-935f-39797775fd19",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "d89248f4-974c-5921-81d1-e829ec6c4f63",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "50c1e8a8-9a11-5f06-87fd-071ee666d7e2",
+      "name": "Payment settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only paid invoices created by this workflow (external_ref \"xero:<id>\"). The Blokbay Trigger already\n// checked the signature and read the invoice again from the API.\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json.invoice || {};\n  const ref = String(inv.external_ref || '');\n  if (inv.status !== 'paid' || !ref.startsWith('xero:')) continue;\n  const pay = inv.payment || {};\n  out.push({ json: {\n    source_id: ref.slice(5),\n    blokbay_id: inv.id,\n    number: inv.number,\n    total: inv.total,\n    currency: inv.currency,\n    paid_date: String(pay.paid_at || inv.paid_at || new Date().toISOString()).slice(0, 10),\n    tx: pay.tx || '',\n    note: 'Paid with Blokbay (' + (inv.number || inv.id) + '): ' + (pay.amount || inv.total + ' ' + inv.currency) + ' on ' + (pay.network || '') + ', transaction ' + (pay.tx || ''),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "8ee7ce56-c5b7-53a9-b9e5-3faf2a87e40e",
+      "name": "Paid invoices from Xero",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "get",
+        "organizationId": "={{ $('Payment settings').first().json.xero_tenant_id }}",
+        "invoiceId": "={{ $json.source_id }}"
+      },
+      "id": "9e33a4ed-6a2e-5d25-a383-5ea6803e6dd5",
+      "name": "Get Xero invoice",
+      "type": "n8n-nodes-base.xero",
+      "typeVersion": 1,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Registers the payment once: only while the Xero invoice still has an amount due.\nconst out = [];\nconst cfg = $('Payment settings').first().json;\nfor (const [i, item] of $input.all().entries()) {\n  const paid = $('Paid invoices from Xero').itemMatching(i).json;\n  const inv = item.json;\n  const due = Number(inv.AmountDue || 0);\n  if (!(due > 0) || String(inv.CurrencyCode || paid.currency) !== paid.currency) continue;\n  out.push({ json: { body: { Payments: [{\n    Invoice: { InvoiceID: inv.InvoiceID },\n    Account: { Code: String(cfg.xero_account_code) },\n    Date: paid.paid_date,\n    Amount: due,\n    Reference: paid.note.slice(0, 255),\n  }] } } });\n}\nreturn out;\n"
+      },
+      "id": "e1215430-fb08-58e8-bf4f-aa43b14ca571",
+      "name": "Still open?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "https://api.xero.com/api.xro/2.0/Payments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "xeroOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xero-tenant-id",
+              "value": "={{ $('Payment settings').first().json.xero_tenant_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "41f75f94-3eac-56f7-af8e-f595bffa8627",
+      "name": "Register payment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Approved invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved invoices": {
+      "main": [
+        [
+          {
+            "node": "Without Blokbay link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Without Blokbay link": {
+      "main": [
+        [
+          {
+            "node": "Get contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get contact": {
+      "main": [
+        [
+          {
+            "node": "Map to Blokbay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to Blokbay": {
+      "main": [
+        [
+          {
+            "node": "Create Blokbay invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Blokbay invoice": {
+      "main": [
+        [
+          {
+            "node": "Prepare link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare link": {
+      "main": [
+        [
+          {
+            "node": "Add link to the invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blokbay Trigger": {
+      "main": [
+        [
+          {
+            "node": "Payment settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payment settings": {
+      "main": [
+        [
+          {
+            "node": "Paid invoices from Xero",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paid invoices from Xero": {
+      "main": [
+        [
+          {
+            "node": "Get Xero invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Xero invoice": {
+      "main": [
+        [
+          {
+            "node": "Still open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open?": {
+      "main": [
+        [
+          {
+            "node": "Register payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,443 @@
+{
+  "name": "Blokbay + QuickBooks Online: stablecoin payment link and payments",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## QuickBooks Online + Blokbay\n1. **Settings** (both): API host (https://sandbox-quickbooks.api.intuit.com for a sandbox company), your company ID (Realm ID) and the language of the Blokbay page.\n2. Credentials: QuickBooks Online OAuth2 on the QuickBooks nodes and on **Register payment**; Blokbay API on the Blokbay nodes.\n3. Every 10 minutes the open invoices changed in the last 2 hours get a Blokbay invoice (same lines and total; the idempotency key keeps one Blokbay invoice per QuickBooks invoice) and the link in the invoice message.\n4. invoice.paid (signed, read again from the API) -> QuickBooks payment linked to the invoice, once.\n5. Copy the production URL of **Blokbay Trigger** into the Blokbay settings (Webhook URL).",
+        "height": 300,
+        "width": 620,
+        "color": 7
+      },
+      "id": "6cbd8476-a7ed-5ab3-abaf-636cef197a68",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "668f9003-ff30-5664-998c-c8cc60e04ff4",
+      "name": "Every 10 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5874e97e-14c0-526a-9383-2242ec61d486",
+              "name": "quickbooks_api",
+              "value": "https://quickbooks.api.intuit.com",
+              "type": "string"
+            },
+            {
+              "id": "c310e077-8ecc-5664-901e-16b9902bb9f6",
+              "name": "realm_id",
+              "value": "YOUR_COMPANY_ID",
+              "type": "string"
+            },
+            {
+              "id": "2673d662-ba40-5f70-9236-b41d7f16bd57",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "eb385d16-f1cd-50f8-8890-cdf55de9a0b7",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "5b67b490-17e8-5c93-8616-30e38a94a59d",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "dd92522b-dfa8-5b17-9d88-9c39db1ab90b",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "getAll",
+        "returnAll": true,
+        "filters": {
+          "query": "=WHERE Balance > '0' AND MetaData.LastUpdatedTime > '{{ $now.minus({ hours: 2 }).toISO() }}'"
+        }
+      },
+      "id": "0bc98e7c-c260-5f2a-862c-4ee1ab266fe8",
+      "name": "Open invoices",
+      "type": "n8n-nodes-base.quickbooks",
+      "typeVersion": 1,
+      "position": [
+        440,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const BLOKBAY_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SGD', 'HKD', 'AED'];\n// Each line keeps its net amount (discounts included) with tax_rate 0, plus one \"Taxes\" line:\n// the Blokbay total is then the same as the invoice total, to the cent. If the lines do not add up\n// (invoice level discount, surcharges, tax included in prices) one line with the net total is sent.\nfunction blokbayLines(items, taxMinor, totalMinor, number, currency) {\n  const dec = currency === 'JPY' ? 0 : 2;\n  const f = 10 ** dec;\n  const str = (n) => (n / f).toFixed(dec);\n  let lines = items.filter((i) => i.net > 0).map((i) => {\n    const q = Math.round(Number(i.quantity || 1) * 1000) / 1000;\n    const exact = q > 0 && q === Number(i.quantity) && i.unit >= 0 && Math.round(i.unit * q) === i.net;\n    const description = String(i.description || 'Item').replace(/\\s+/g, ' ').trim().slice(0, 300) || 'Item';\n    return exact\n      ? { description, quantity: q, unit_price: str(i.unit), tax_rate: 0 }\n      : { description: (q !== 1 ? q + ' x ' : '') + description, quantity: 1, unit_price: str(i.net), tax_rate: 0 };\n  });\n  const sum = lines.reduce((a, l) => a + Math.round(Math.round(Number(l.unit_price) * f) * l.quantity), 0);\n  if (!lines.length || lines.length > 49 || sum + taxMinor !== totalMinor) {\n    lines = [{ description: 'Invoice ' + number, quantity: 1, unit_price: str(totalMinor - taxMinor), tax_rate: 0 }];\n  }\n  if (taxMinor > 0) lines.push({ description: 'Taxes', quantity: 1, unit_price: str(taxMinor), tax_rate: 0 });\n  return lines;\n}\nconst toMinor = (v, currency) => Math.round(Number(v || 0) * (currency === 'JPY' ? 1 : 100));\nconst ymd = (v) => {\n  const s = String(v || '');\n  const ms = /\\/Date\\((\\d+)/.exec(s);\n  if (ms) return new Date(Number(ms[1])).toISOString().slice(0, 10);\n  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? s.slice(0, 10) : '';\n};\n\n// QuickBooks Online invoice -> fields of the Blokbay invoice.\nconst out = [];\nconst cfg = $('Settings').first().json;\nfor (const item of $input.all()) {\n  const inv = item.json;\n  const currency = String(inv.CurrencyRef?.value || cfg.currency || 'USD').toUpperCase();\n  const memo = String(inv.CustomerMemo?.value || '');\n  const email = inv.BillEmail?.Address || '';\n  const total = toMinor(inv.TotalAmt, currency);\n  if (!BLOKBAY_CURRENCIES.includes(currency) || !email || total <= 0 || memo.includes('/i/')) continue;\n  const items = (inv.Line || []).filter((l) => l.DetailType === 'SalesItemLineDetail').map((l) => {\n    const d = l.SalesItemLineDetail || {};\n    return { description: l.Description || d.ItemRef?.name, quantity: Number(d.Qty || 1), unit: toMinor(d.UnitPrice, currency), net: toMinor(l.Amount, currency) };\n  });\n  out.push({ json: {\n    source_id: inv.Id,\n    external_ref: 'quickbooks:' + inv.Id,\n    number: inv.DocNumber || '',\n    currency,\n    lang: cfg.lang || 'en',\n    customer_name: inv.CustomerRef?.name || email,\n    customer_email: email,\n    customer_address: [inv.BillAddr?.Line1, inv.BillAddr?.City, inv.BillAddr?.PostalCode, inv.BillAddr?.Country].filter(Boolean).join(', '),\n    customer_tax_id: '',\n    issue_date: ymd(inv.TxnDate),\n    due_date: ymd(inv.DueDate),\n    memo,\n    lines: blokbayLines(items, toMinor(inv.TxnTaxDetail?.TotalTax, currency), total, inv.DocNumber || inv.Id, currency),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "1d6d40a6-2c50-5b23-80a1-e290c29cdb49",
+      "name": "Map to Blokbay",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "create",
+        "customerName": "={{ $json.customer_name }}",
+        "customerEmail": "={{ $json.customer_email }}",
+        "currency": "={{ $json.currency }}",
+        "linesMode": "json",
+        "linesJson": "={{ JSON.stringify($json.lines) }}",
+        "additionalFields": {
+          "customerAddress": "={{ $json.customer_address }}",
+          "customerTaxId": "={{ $json.customer_tax_id }}",
+          "dueDate": "={{ $json.due_date }}",
+          "externalRef": "={{ $json.external_ref }}",
+          "idempotencyKey": "={{ $json.external_ref }}",
+          "issueDate": "={{ $json.issue_date }}",
+          "lang": "={{ $json.lang }}",
+          "number": "={{ $json.number }}",
+          "send": false
+        }
+      },
+      "id": "8e5e71d3-1ea4-5d41-8623-db16ea43353f",
+      "name": "Create Blokbay invoice",
+      "type": "n8n-nodes-blokbay.blokbay",
+      "typeVersion": 1,
+      "position": [
+        880,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Message on the invoice (CustomerMemo, max 1000 characters): shown on the invoice, the PDF and the online invoice.\nreturn $input.all().map((item, i) => {\n  const src = $('Map to Blokbay').itemMatching(i).json;\n  const label = $('Settings').first().json.link_label || 'Pay in USDC/USDT';\n  const line = label + ': ' + item.json.url;\n  const memo = String(src.memo || '').trim();\n  return { json: { source_id: src.source_id, memo: ((memo ? memo + '\\n' : '') + line).slice(-1000) } };\n});\n"
+      },
+      "id": "16d30732-a9e4-54a6-82b6-d0a58a714fd6",
+      "name": "Prepare message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "update",
+        "invoiceId": "={{ $json.source_id }}",
+        "updateFields": {
+          "CustomerMemo": "={{ $json.memo }}"
+        }
+      },
+      "id": "20ae20d7-8ff5-5c81-96bf-7ff8c24a1cd4",
+      "name": "Add link to the invoice",
+      "type": "n8n-nodes-base.quickbooks",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "events": [
+          "invoice.paid"
+        ],
+        "options": {}
+      },
+      "id": "fcdfa03e-cc46-5118-9681-8caf26c2968a",
+      "name": "Blokbay Trigger",
+      "type": "n8n-nodes-blokbay.blokbayTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "073f8a17-50b8-5cc0-8239-199c25a63812"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5b6b0469-74b0-5578-94ca-ac2c73059381",
+              "name": "quickbooks_api",
+              "value": "https://quickbooks.api.intuit.com",
+              "type": "string"
+            },
+            {
+              "id": "f4a5d21a-bcf2-59d0-b276-82925ca48347",
+              "name": "realm_id",
+              "value": "YOUR_COMPANY_ID",
+              "type": "string"
+            },
+            {
+              "id": "6b232492-b76a-5151-8a76-a8f5d9a7c894",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "d3376a85-8a44-52c0-ab72-6c2a0ed01f82",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "66433e28-06e5-5771-a521-acf17c896f01",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "f7ddb477-8db3-52a3-bcf4-7f25edf2ac90",
+      "name": "Payment settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only paid invoices created by this workflow (external_ref \"quickbooks:<id>\"). The Blokbay Trigger already\n// checked the signature and read the invoice again from the API.\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json.invoice || {};\n  const ref = String(inv.external_ref || '');\n  if (inv.status !== 'paid' || !ref.startsWith('quickbooks:')) continue;\n  const pay = inv.payment || {};\n  out.push({ json: {\n    source_id: ref.slice(11),\n    blokbay_id: inv.id,\n    number: inv.number,\n    total: inv.total,\n    currency: inv.currency,\n    paid_date: String(pay.paid_at || inv.paid_at || new Date().toISOString()).slice(0, 10),\n    tx: pay.tx || '',\n    note: 'Paid with Blokbay (' + (inv.number || inv.id) + '): ' + (pay.amount || inv.total + ' ' + inv.currency) + ' on ' + (pay.network || '') + ', transaction ' + (pay.tx || ''),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "1431a9ef-01be-557e-af78-63290bf74045",
+      "name": "Paid invoices from QuickBooks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "get",
+        "invoiceId": "={{ $json.source_id }}",
+        "download": false
+      },
+      "id": "c348f767-ed37-5d27-b524-25d09dcb38d1",
+      "name": "Get QuickBooks invoice",
+      "type": "n8n-nodes-base.quickbooks",
+      "typeVersion": 1,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Registers the payment once: only while the QuickBooks invoice still has a balance.\nconst out = [];\nfor (const [i, item] of $input.all().entries()) {\n  const paid = $('Paid invoices from QuickBooks').itemMatching(i).json;\n  const inv = item.json;\n  const balance = Number(inv.Balance || 0);\n  if (!(balance > 0) || String(inv.CurrencyRef?.value || paid.currency) !== paid.currency) continue;\n  out.push({ json: { body: {\n    CustomerRef: { value: inv.CustomerRef.value },\n    TotalAmt: balance,\n    TxnDate: paid.paid_date,\n    PaymentRefNum: String(paid.number || paid.blokbay_id).slice(0, 21),\n    PrivateNote: paid.note.slice(0, 4000),\n    Line: [{ Amount: balance, LinkedTxn: [{ TxnId: inv.Id, TxnType: 'Invoice' }] }],\n  } } });\n}\nreturn out;\n"
+      },
+      "id": "cb505c40-0168-566c-92e3-89fbb155449d",
+      "name": "Still open?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Payment settings').first().json.quickbooks_api.replace(/\\/+$/, '') + '/v3/company/' + $('Payment settings').first().json.realm_id + '/payment?minorversion=75' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "quickBooksOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "ad4b1cf7-64dc-5529-9dbf-3ce2839d7705",
+      "name": "Register payment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Every 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Open invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open invoices": {
+      "main": [
+        [
+          {
+            "node": "Map to Blokbay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to Blokbay": {
+      "main": [
+        [
+          {
+            "node": "Create Blokbay invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Blokbay invoice": {
+      "main": [
+        [
+          {
+            "node": "Prepare message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare message": {
+      "main": [
+        [
+          {
+            "node": "Add link to the invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blokbay Trigger": {
+      "main": [
+        [
+          {
+            "node": "Payment settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payment settings": {
+      "main": [
+        [
+          {
+            "node": "Paid invoices from QuickBooks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paid invoices from QuickBooks": {
+      "main": [
+        [
+          {
+            "node": "Get QuickBooks invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get QuickBooks invoice": {
+      "main": [
+        [
+          {
+            "node": "Still open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open?": {
+      "main": [
+        [
+          {
+            "node": "Register payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

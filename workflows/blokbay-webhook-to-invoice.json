@@ -1,0 +1,149 @@
+{
+  "name": "Blokbay: webhook to invoice, and paid invoices",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Webhook -> Blokbay invoice\nPOST JSON to the production URL of **Invoice request**:\n```\n{\n  \"customer_name\": \"Acme Ltd\",\n  \"customer_email\": \"billing@acme.test\",\n  \"currency\": \"USD\",\n  \"external_ref\": \"myapp:1001\",\n  \"number\": \"1001\",\n  \"due_date\": \"2026-12-31\",\n  \"lines\": [{\"description\": \"Consulting\", \"quantity\": 2, \"unit_price\": \"150.00\", \"tax_rate\": 0}]\n}\n```\nThe answer has the invoice id and the payment link (url).\n\n**Blokbay Trigger**: copy its production URL into the Blokbay settings (Webhook URL) and put the whsec_ secret in the credential.",
+        "height": 420,
+        "width": 560,
+        "color": 7
+      },
+      "id": "c6b1d97d-c6d7-515c-a1f6-b49682739b8f",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "blokbay-invoice",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2e9384b7-0141-53da-bcc7-bd1d26ee77b9",
+      "name": "Invoice request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        600,
+        0
+      ],
+      "webhookId": "ba070735-4bc1-55c8-a8fa-f574a2ccff4e"
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "create",
+        "customerName": "={{ $json.body.customer_name }}",
+        "customerEmail": "={{ $json.body.customer_email }}",
+        "currency": "={{ $json.body.currency || 'USD' }}",
+        "linesMode": "json",
+        "linesJson": "={{ JSON.stringify($json.body.lines) }}",
+        "additionalFields": {
+          "dueDate": "={{ $json.body.due_date || '' }}",
+          "externalRef": "={{ $json.body.external_ref || '' }}",
+          "idempotencyKey": "={{ $json.body.external_ref || '' }}",
+          "number": "={{ $json.body.number || '' }}",
+          "notes": "={{ $json.body.notes || '' }}",
+          "send": false
+        }
+      },
+      "id": "878e5dac-7447-5aea-986f-d0eb30463e98",
+      "name": "Create Blokbay invoice",
+      "type": "n8n-nodes-blokbay.blokbay",
+      "typeVersion": 1,
+      "position": [
+        820,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ id: $json.id, number: $json.number, status: $json.status, total: $json.total, currency: $json.currency, url: $json.url, pdf_url: $json.pdf_url }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "c1f8fabc-3d50-54c5-bdd3-1fc5a7471ed8",
+      "name": "Answer with the link",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1040,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "events": [
+          "invoice.paid",
+          "invoice.voided"
+        ],
+        "options": {}
+      },
+      "id": "f6d3f451-eba3-5bef-aa3e-0734d7a61dd5",
+      "name": "Blokbay Trigger",
+      "type": "n8n-nodes-blokbay.blokbayTrigger",
+      "typeVersion": 1,
+      "position": [
+        600,
+        260
+      ],
+      "webhookId": "895f8a6b-d9d9-5c17-bb0e-d9c1d4f72df9"
+    },
+    {
+      "parameters": {},
+      "id": "d19dab1a-4581-5471-b939-35f502f91830",
+      "name": "Update your app",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        820,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Invoice request": {
+      "main": [
+        [
+          {
+            "node": "Create Blokbay invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Blokbay invoice": {
+      "main": [
+        [
+          {
+            "node": "Answer with the link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blokbay Trigger": {
+      "main": [
+        [
+          {
+            "node": "Update your app",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

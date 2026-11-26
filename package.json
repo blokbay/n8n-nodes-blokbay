@@ -1,0 +1,67 @@
+{
+	"name": "n8n-nodes-blokbay",
+	"version": "0.1.0",
+	"description": "Blokbay nodes for n8n: create B2B invoices payable in USDC and USDT, and react to signed invoice.paid webhooks.",
+	"license": "MIT",
+	"homepage": "https://blokbay.com/docs/api#invoices",
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"blokbay",
+		"invoice",
+		"stablecoin",
+		"usdc",
+		"usdt",
+		"payments"
+	],
+	"author": {
+		"name": "Blokbay",
+		"email": "mail@blokbay.com",
+		"url": "https://blokbay.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/blokbay/n8n-nodes-blokbay.git"
+	},
+	"bugs": {
+		"email": "mail@blokbay.com"
+	},
+	"engines": {
+		"node": ">=20.15"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"release": "n8n-node release",
+		"prepublishOnly": "n8n-node prerelease"
+	},
+	"files": [
+		"dist",
+		"!dist/tsconfig.tsbuildinfo",
+		"!dist/**/*.js.map"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/BlokbayApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Blokbay/Blokbay.node.js",
+			"dist/nodes/BlokbayTrigger/BlokbayTrigger.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "0.58.7",
+		"eslint": "9.39.4",
+		"prettier": "3.8.3",
+		"release-it": "20.2.0",
+		"typescript": "5.9.3"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}

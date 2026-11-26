@@ -1,0 +1,524 @@
+{
+  "name": "Blokbay + Invoice Ninja: stablecoin payment link and payments",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Invoice Ninja + Blokbay\n1. **Settings**: your Invoice Ninja URL (https://invoicing.co for the hosted app), the currency of your company (USD, EUR, GBP, CHF, JPY, CAD, AUD, SGD, HKD, AED) and the language of the Blokbay page.\n2. Credentials: Invoice Ninja API (v5 token) on the Invoice Ninja nodes and on **Add link to the invoice**; Blokbay API on the Blokbay nodes.\n3. New invoice in Invoice Ninja -> Blokbay invoice with the same lines and total -> link in the public notes (email, PDF, portal).\n4. invoice.paid (signed, read again from the API) -> payment in Invoice Ninja, once.\n5. Copy the production URL of **Blokbay Trigger** into the Blokbay settings (Webhook URL).",
+        "height": 300,
+        "width": 620,
+        "color": 7
+      },
+      "id": "25d3291e-5469-51e1-9250-85279ebd0576",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "apiVersion": "v5",
+        "event": "create_invoice"
+      },
+      "id": "bc561116-4fff-5e9f-80d1-bc59c8477d05",
+      "name": "Invoice Ninja Trigger",
+      "type": "n8n-nodes-base.invoiceNinjaTrigger",
+      "typeVersion": 2,
+      "position": [
+        0,
+        60
+      ],
+      "webhookId": "a8c88782-66d0-5001-80d3-e2722e68d999"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c3afc45b-52bf-5810-b452-c3dcc1ddce4d",
+              "name": "invoice_ninja_url",
+              "value": "https://invoicing.co",
+              "type": "string"
+            },
+            {
+              "id": "f6cb6b6a-9373-571f-8447-e86a81c1133a",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "ec8a1999-1e0d-52ac-bbac-6b190e99f161",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "06348865-8538-59c5-a6f3-9a05c2d42b88",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "d2f004e1-3405-5610-a504-88b9c9d16260",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "apiVersion": "v5",
+        "resource": "invoice",
+        "operation": "get",
+        "invoiceId": "={{ $json.id || $json.data?.id }}",
+        "options": {
+          "include": "client"
+        }
+      },
+      "id": "66ce309a-ed1a-53cc-a204-af584e8be4c0",
+      "name": "Get invoice with client",
+      "type": "n8n-nodes-base.invoiceNinja",
+      "typeVersion": 2,
+      "position": [
+        440,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const BLOKBAY_CURRENCIES = ['USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SGD', 'HKD', 'AED'];\n// Each line keeps its net amount (discounts included) with tax_rate 0, plus one \"Taxes\" line:\n// the Blokbay total is then the same as the invoice total, to the cent. If the lines do not add up\n// (invoice level discount, surcharges, tax included in prices) one line with the net total is sent.\nfunction blokbayLines(items, taxMinor, totalMinor, number, currency) {\n  const dec = currency === 'JPY' ? 0 : 2;\n  const f = 10 ** dec;\n  const str = (n) => (n / f).toFixed(dec);\n  let lines = items.filter((i) => i.net > 0).map((i) => {\n    const q = Math.round(Number(i.quantity || 1) * 1000) / 1000;\n    const exact = q > 0 && q === Number(i.quantity) && i.unit >= 0 && Math.round(i.unit * q) === i.net;\n    const description = String(i.description || 'Item').replace(/\\s+/g, ' ').trim().slice(0, 300) || 'Item';\n    return exact\n      ? { description, quantity: q, unit_price: str(i.unit), tax_rate: 0 }\n      : { description: (q !== 1 ? q + ' x ' : '') + description, quantity: 1, unit_price: str(i.net), tax_rate: 0 };\n  });\n  const sum = lines.reduce((a, l) => a + Math.round(Math.round(Number(l.unit_price) * f) * l.quantity), 0);\n  if (!lines.length || lines.length > 49 || sum + taxMinor !== totalMinor) {\n    lines = [{ description: 'Invoice ' + number, quantity: 1, unit_price: str(totalMinor - taxMinor), tax_rate: 0 }];\n  }\n  if (taxMinor > 0) lines.push({ description: 'Taxes', quantity: 1, unit_price: str(taxMinor), tax_rate: 0 });\n  return lines;\n}\nconst toMinor = (v, currency) => Math.round(Number(v || 0) * (currency === 'JPY' ? 1 : 100));\nconst ymd = (v) => {\n  const s = String(v || '');\n  const ms = /\\/Date\\((\\d+)/.exec(s);\n  if (ms) return new Date(Number(ms[1])).toISOString().slice(0, 10);\n  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? s.slice(0, 10) : '';\n};\n\n// Invoice Ninja v5 invoice (with its client) -> fields of the Blokbay invoice.\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json;\n  const cfg = $('Settings').first().json;\n  const currency = String(cfg.currency || 'USD').toUpperCase();\n  if (!BLOKBAY_CURRENCIES.includes(currency)) continue;\n  const client = inv.client || {};\n  const contacts = client.contacts || [];\n  const contact = contacts.find((c) => c.send_email && c.email) || contacts.find((c) => c.email) || {};\n  const total = toMinor(inv.amount, currency);\n  if (!contact.email || total <= 0 || String(inv.public_notes || '').includes('/i/')) continue;\n  const items = (inv.line_items || []).map((l) => ({\n    description: l.notes || l.product_key,\n    quantity: Number(l.quantity || 1),\n    unit: toMinor(l.cost, currency),\n    net: toMinor(l.line_total, currency),\n  }));\n  out.push({ json: {\n    source_id: inv.id,\n    external_ref: 'invoiceninja:' + inv.id,\n    number: inv.number || '',\n    currency,\n    lang: cfg.lang || 'en',\n    customer_name: client.display_name || client.name || [contact.first_name, contact.last_name].filter(Boolean).join(' ') || contact.email,\n    customer_email: contact.email,\n    customer_address: [client.address1, client.address2, [client.postal_code, client.city].filter(Boolean).join(' '), client.state].filter(Boolean).join(', '),\n    customer_tax_id: client.vat_number || '',\n    issue_date: ymd(inv.date),\n    due_date: ymd(inv.due_date),\n    public_notes: inv.public_notes || '',\n    lines: blokbayLines(items, toMinor(inv.total_taxes, currency), total, inv.number || inv.id, currency),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "5333cba8-2c41-5952-be1a-9aa177cd2077",
+      "name": "Map to Blokbay",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "invoice",
+        "operation": "create",
+        "customerName": "={{ $json.customer_name }}",
+        "customerEmail": "={{ $json.customer_email }}",
+        "currency": "={{ $json.currency }}",
+        "linesMode": "json",
+        "linesJson": "={{ JSON.stringify($json.lines) }}",
+        "additionalFields": {
+          "customerAddress": "={{ $json.customer_address }}",
+          "customerTaxId": "={{ $json.customer_tax_id }}",
+          "dueDate": "={{ $json.due_date }}",
+          "externalRef": "={{ $json.external_ref }}",
+          "idempotencyKey": "={{ $json.external_ref }}",
+          "issueDate": "={{ $json.issue_date }}",
+          "lang": "={{ $json.lang }}",
+          "number": "={{ $json.number }}",
+          "send": false
+        }
+      },
+      "id": "c986df92-e36b-5100-b5b0-1c2a77d07444",
+      "name": "Create Blokbay invoice",
+      "type": "n8n-nodes-blokbay.blokbay",
+      "typeVersion": 1,
+      "position": [
+        880,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Adds the payment link to the public notes of the Invoice Ninja invoice (shown on the invoice, the PDF and the client portal).\nreturn $input.all().map((item, i) => {\n  const src = $('Map to Blokbay').itemMatching(i).json;\n  const label = $('Settings').first().json.link_label || 'Pay in USDC/USDT';\n  const notes = String(src.public_notes || '').trim();\n  return { json: { source_id: src.source_id, body: { public_notes: (notes ? notes + '\\n\\n' : '') + label + ': ' + item.json.url } } };\n});\n"
+      },
+      "id": "9e5207de-e842-5dbf-bbba-3f2e0076b1a0",
+      "name": "Prepare public notes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.invoice_ninja_url.replace(/\\/+$/, '') + '/api/v1/invoices/' + $json.source_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "invoiceNinjaApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "cd648f90-7b07-5d03-844c-e25931d56fa8",
+      "name": "Add link to the invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "events": [
+          "invoice.paid",
+          "invoice.voided"
+        ],
+        "options": {}
+      },
+      "id": "cd39eb0a-89b9-5ca4-8a26-05fdde01347e",
+      "name": "Blokbay Trigger",
+      "type": "n8n-nodes-blokbay.blokbayTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "d7e24e0c-6ef3-5de0-bf58-898b14d7f527"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "68ad1b34-33fe-5965-937b-9a61866195ca",
+              "name": "invoice_ninja_url",
+              "value": "https://invoicing.co",
+              "type": "string"
+            },
+            {
+              "id": "2764d376-51ac-52a8-a041-ecc67f9c8a5d",
+              "name": "currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "1aee8239-c420-5d39-8d51-1cfcfe687373",
+              "name": "lang",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "1cb24598-079b-5850-91d7-5b8d83b0ea7a",
+              "name": "link_label",
+              "value": "Pay in USDC/USDT",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "b2821c83-3546-56da-a2d7-4d15f4ffd56b",
+      "name": "Payment settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only paid invoices created by this workflow (external_ref \"invoiceninja:<id>\"). The Blokbay Trigger already\n// checked the signature and read the invoice again from the API.\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json.invoice || {};\n  const ref = String(inv.external_ref || '');\n  if (inv.status !== 'paid' || !ref.startsWith('invoiceninja:')) continue;\n  const pay = inv.payment || {};\n  out.push({ json: {\n    source_id: ref.slice(13),\n    blokbay_id: inv.id,\n    number: inv.number,\n    total: inv.total,\n    currency: inv.currency,\n    paid_date: String(pay.paid_at || inv.paid_at || new Date().toISOString()).slice(0, 10),\n    tx: pay.tx || '',\n    note: 'Paid with Blokbay (' + (inv.number || inv.id) + '): ' + (pay.amount || inv.total + ' ' + inv.currency) + ' on ' + (pay.network || '') + ', transaction ' + (pay.tx || ''),\n  } });\n}\nreturn out;\n"
+      },
+      "id": "fb170d45-b716-5ecb-9c10-7e313653a599",
+      "name": "Paid invoices from Invoice Ninja",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "apiVersion": "v5",
+        "resource": "invoice",
+        "operation": "get",
+        "invoiceId": "={{ $json.source_id }}",
+        "options": {}
+      },
+      "id": "a5f2cbfe-4508-5123-a411-bc9b5915f014",
+      "name": "Get Invoice Ninja invoice",
+      "type": "n8n-nodes-base.invoiceNinja",
+      "typeVersion": 2,
+      "position": [
+        660,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Registers the payment once: only while the Invoice Ninja invoice still has a balance.\nconst out = [];\nfor (const [i, item] of $input.all().entries()) {\n  const paid = $('Paid invoices from Invoice Ninja').itemMatching(i).json;\n  const balance = Number(item.json.balance || 0);\n  if (!(balance > 0)) continue;\n  out.push({ json: { ...paid, invoice_id: item.json.id, amount: balance } });\n}\nreturn out;\n"
+      },
+      "id": "f8e2f69c-03dd-5c69-996a-5e04a387e9d1",
+      "name": "Still open?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "apiVersion": "v5",
+        "resource": "payment",
+        "operation": "create",
+        "invoice": "={{ $json.invoice_id }}",
+        "amount": "={{ $json.amount }}",
+        "additionalFields": {
+          "transferReference": "={{ $json.tx }}",
+          "privateNotes": "={{ $json.note }}"
+        }
+      },
+      "id": "d5d0ae3d-9028-5db0-b217-de6b7f2035bb",
+      "name": "Create payment in Invoice Ninja",
+      "type": "n8n-nodes-base.invoiceNinja",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Voided on Blokbay: remove the payment link from the public notes.\nconst out = [];\nfor (const item of $input.all()) {\n  const inv = item.json.invoice || {};\n  const ref = String(inv.external_ref || '');\n  if (inv.status !== 'void' || !ref.startsWith('invoiceninja:')) continue;\n  out.push({ json: { source_id: ref.slice(13), url: inv.url } });\n}\nreturn out;\n"
+      },
+      "id": "592311c9-8381-5f4e-9d42-99d0ebdddbf2",
+      "name": "Voided invoices from Invoice Ninja",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "apiVersion": "v5",
+        "resource": "invoice",
+        "operation": "get",
+        "invoiceId": "={{ $json.source_id }}",
+        "options": {}
+      },
+      "id": "30fdc1dd-11bd-5b86-9f09-e6cf8fad6571",
+      "name": "Get voided invoice",
+      "type": "n8n-nodes-base.invoiceNinja",
+      "typeVersion": 2,
+      "position": [
+        660,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => {\n  const v = $('Voided invoices from Invoice Ninja').itemMatching(i).json;\n  const notes = String(item.json.public_notes || '').split('\\n').filter((l) => !l.includes(v.url)).join('\\n').trim();\n  return { json: { source_id: v.source_id, body: { public_notes: notes } } };\n});\n"
+      },
+      "id": "db499f85-caf2-54bc-b045-60f7eae37775",
+      "name": "Remove the link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Payment settings').first().json.invoice_ninja_url.replace(/\\/+$/, '') + '/api/v1/invoices/' + $json.source_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "invoiceNinjaApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "42332968-6ac9-589d-bbca-8aff4eace73f",
+      "name": "Update public notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        500
+      ]
+    }
+  ],
+  "connections": {
+    "Invoice Ninja Trigger": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get invoice with client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get invoice with client": {
+      "main": [
+        [
+          {
+            "node": "Map to Blokbay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to Blokbay": {
+      "main": [
+        [
+          {
+            "node": "Create Blokbay invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Blokbay invoice": {
+      "main": [
+        [
+          {
+            "node": "Prepare public notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare public notes": {
+      "main": [
+        [
+          {
+            "node": "Add link to the invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blokbay Trigger": {
+      "main": [
+        [
+          {
+            "node": "Payment settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payment settings": {
+      "main": [
+        [
+          {
+            "node": "Paid invoices from Invoice Ninja",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Voided invoices from Invoice Ninja",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paid invoices from Invoice Ninja": {
+      "main": [
+        [
+          {
+            "node": "Get Invoice Ninja invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Invoice Ninja invoice": {
+      "main": [
+        [
+          {
+            "node": "Still open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still open?": {
+      "main": [
+        [
+          {
+            "node": "Create payment in Invoice Ninja",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Voided invoices from Invoice Ninja": {
+      "main": [
+        [
+          {
+            "node": "Get voided invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get voided invoice": {
+      "main": [
+        [
+          {
+            "node": "Remove the link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove the link": {
+      "main": [
+        [
+          {
+            "node": "Update public notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

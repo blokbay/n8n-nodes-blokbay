@@ -1,0 +1,10 @@
+{
+	"node": "n8n-nodes-blokbay.blokbay",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Finance & Accounting"],
+	"resources": {
+		"credentialDocumentation": [{ "url": "https://blokbay.com/docs/api#invoices" }],
+		"primaryDocumentation": [{ "url": "https://blokbay.com/docs/api#invoices" }]
+	}
+}
