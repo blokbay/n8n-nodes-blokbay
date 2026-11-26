@@ -1,8 +1,8 @@
 # n8n-nodes-blokbay
 
-[Blokbay](https://blokbay.com) nodes for [n8n](https://n8n.io): create B2B invoices that your customers pay in USDC or USDT, put the payment link in your own invoices and register the payment in your accounting app when Blokbay sends the signed `invoice.paid` webhook.
+n8n crypto invoice nodes by [Blokbay](https://blokbay.com) for [n8n](https://n8n.io): create B2B stablecoin invoices that your customers pay in USDC or USDT, put the invoice payment link in your own invoices and register the payment in your accounting app when Blokbay sends the signed `invoice.paid` webhook. Accept crypto payments on Ethereum, Solana, Base, Polygon, Arbitrum or BNB Chain and automate payment reminders and accounts receivable.
 
-The funds go straight to your wallet: Blokbay never holds them.
+The funds go straight to your wallet: Blokbay is non-custodial and never holds them.
 
 - **Blokbay** node: Invoice (Create, Get, Get by External Reference, Void) and Payment (Create, Get).
 - **Blokbay Trigger** node: starts a workflow on `invoice.paid`, `invoice.voided`, `invoice.overdue`, `payment.paid` or `payment.expired`. It checks the `Blokbay-Signature` header on the raw body and, by default, reads the invoice again from the API before the workflow runs.
@@ -122,3 +122,5 @@ npm pack
 ## License
 
 [MIT](LICENSE.md)
+
+Keywords: n8n crypto invoice, n8n stablecoin, crypto invoice, stablecoin invoice, USDC invoice, USDT invoice, invoice payment link, accept crypto, B2B crypto payments, non-custodial, Web3 invoicing, blockchain invoice, accounts receivable, payment reminders, international payments.
