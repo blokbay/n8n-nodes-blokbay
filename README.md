@@ -110,6 +110,16 @@ How the pieces connect:
 - Invoice Ninja: set your Invoice Ninja URL and the currency of your company in **Settings**. QuickBooks: set the API host (production or sandbox) and your company ID (Realm ID). Xero: set the tenant ID, pick the organisation in the Xero nodes and set the code of the bank account that receives the payments.
 - Only the currencies accepted by Blokbay are used; other invoices are skipped.
 
+## Test mode
+
+In the Blokbay dashboard ([Payments on your site](https://blokbay.com/dashboard/gateway)) turn on Test mode. It is off by default and turns off on its own after 24 hours. While it is on, the payments your site creates are test payments: the payment page says TEST, shows no address or QR code and has a "Simulate payment" button, which sends your site the usual payment.paid webhook with "test": true. No money moves and no fee is charged.
+
+Warning: while test mode is on, real orders on your site can also be marked as paid without any payment. Turn it off before you go back to real sales.
+
+Test mode covers the payments created with your API keys and payment links; Split payments and invoices stay real payments.
+
+A real payment of 1 USD with USDC on Polygon or Base also stays available, for a few cents of network fee.
+
 ## Development
 
 ```bash
