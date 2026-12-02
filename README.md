@@ -1,5 +1,7 @@
 # n8n-nodes-blokbay
 
+> **Decentralized crypto payment gateway** by [Blokbay](https://blokbay.com/crypto-payment-gateway): non-custodial, each payment is settled on the blockchain and goes straight to your own wallet, never to a Blokbay wallet. The 1% fee is withheld in the same transaction.
+
 n8n crypto invoice nodes by [Blokbay](https://blokbay.com) for [n8n](https://n8n.io): create B2B stablecoin invoices that your customers pay in USDC or USDT, put the invoice payment link in your own invoices and register the payment in your accounting app when Blokbay sends the signed `invoice.paid` webhook. Accept crypto payments on Ethereum, Solana, Base, Polygon, Arbitrum or BNB Chain and automate payment reminders and accounts receivable.
 
 The funds go straight to your wallet: Blokbay is non-custodial and never holds them.
